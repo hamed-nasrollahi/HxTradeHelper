@@ -8,19 +8,25 @@
 #property description "nasrollahi.hamed@gmail.com"
 #property version   "1.2"
 #property strict
+#ifdef HX_EXPERT
+#include <..\Indicators\Hx\HxTradeHelper\EA\Theme.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\DialogHx.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\TradeElement.mqh>
+#else
 #property indicator_chart_window
 #property indicator_buffers 0
 #property indicator_plots   0
 
 
 #include "DialogHx.mqh"
+#include "TradeElement.mqh"
+#endif
 #include <Controls\Button.mqh>
 #include <Controls\Label.mqh>
 #include <Controls\ComboBox.mqh>
 #include <Controls\Edit.mqh>
 #include <Controls\CheckBox.mqh>
 #include <Arrays\ArrayObj.mqh> // For dynamic object arrays
-#include "TradeElement.mqh"
 
 // Native library built with .NET 8 Native AOT (see dotnet/README.md):
 // publish HxTradeUploader.dll and put it in MQL5\Libraries
@@ -147,10 +153,6 @@ int       btLinesDays   = 100;
 
 bool verticalSessionEnable = false, level3Enable = false, level2Enable = false, level1Enable = false, lastWeekEnable = false, dayBeforeEnable = false, 
 yesterdayEnable = false, atrEnable = true, lastWeekMapEnable = false;
-// Global variable to store the date of the last update
-int lastUpdateDate = 0;
-double lastHigh = 0;
-double lastLow = DBL_MAX;
 datetime GMTOffset;
 
 CArrayObj *tradeElements= NULL; // Dynamic list to hold CTradeElement instances
@@ -203,8 +205,27 @@ struct JournalTrade
 //+------------------------------------------------------------------+
 //| Custom indicator initialization function                         |
 //+------------------------------------------------------------------+
+#ifdef HX_EXPERT
+#include <..\Indicators\Hx\HxTradeHelper\EA\Async.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Risk.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Checklist.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Execution.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Panel.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Management.mqh>
+#include <..\Indicators\Hx\HxTradeHelper\EA\Renderer.mqh>
+#else
+#include "EA\Async.mqh"
+#include "EA\Renderer.mqh"
+#include "IndicatorRuntime.mqh"
+#endif
+
 int OnInit()
-{       
+{
+#ifdef HX_EXPERT
+   if(ResumePanel()) return INIT_SUCCEEDED;
+#else
+   RestoreIndicatorState();
+#endif
    GMTOffset = TimeTradeServer() - TimeGMT();
    
    if (!CreateFolder(JournalBasePath, false))
@@ -212,7 +233,7 @@ int OnInit()
       Print("Error: Cannot create base directory: ", JournalBasePath);
    }
    
-   int chartWidth = ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0) - 120;
+   int chartWidth = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0) - 120;
    //--- create application dialog
    CleanAppWindows();
    if(!AppWindow.Create(0,"Hx Helper",0,chartWidth,100,chartWidth+110,630))
@@ -226,13 +247,11 @@ int OnInit()
    ApplyTabVisibility();
    
    // Initialize the dynamic list
-   tradeElements = new CArrayObj();
+   tradeElements=GetPointer(panelTrades);
    // Reconstruct existing trade elements
    ReconstructTradeElements();
 
-   if(showCandleTime || showSlipage || showSessions || ShowNews)
-      EventSetTimer(1);
-
+   if(!StartPanel()) return INIT_FAILED;
    return(INIT_SUCCEEDED);
 }
 
@@ -240,9 +259,19 @@ void PopulateTabs()
 {
   // Tab selectors, always visible - not subject to the 2-per-row rule, and
   // colored to stand out from the ordinary tool buttons below them
+#ifdef HX_EXPERT
+  CreateButton(btnTabTrade, "btnTabTrade", "TR",7,10,29,32);
+  CreateButton(btnTabTest, "btnTabTest", "TE",31,10,53,32);
+  CreateButton(btnTabJournal, "btnTabJournal", "JR",55,10,77,32);
+  CreateButton(btnTM,"btnTM","TM",79,10,102,32);
+  btnTM.Locking(true);
+  btnTM.ColorBackground(clrTeal);
+  btnTM.Color(clrWhite);
+#else
   CreateButton(btnTabTrade, "btnTabTrade", "TR",10,10,38,32);
   CreateButton(btnTabTest, "btnTabTest", "TE",41,10,69,32);
   CreateButton(btnTabJournal, "btnTabJournal", "JR",72,10,100,32);
+#endif
   btnTabTrade.Locking(true);
   btnTabTest.Locking(true);
   btnTabJournal.Locking(true);
@@ -317,7 +346,14 @@ void PopulateTabs()
   lblRepo.Create(0, "lblRepo", 0, 20, 485, 100, 500);
   lblRepo.Text("HxTradeHelper");
   lblRepo.FontSize(7);
+#ifdef HX_EXPERT
+  lblRepo.Color(HX_ACCENT);
+  chkBtLines.Color(HX_LIGHT);
+  btnBuy.Color(HX_ACCENT);
+  btnSell.Color(HX_RED);
+#else
   lblRepo.Color(clrSteelBlue);
+#endif
   AppWindow.Add(lblRepo);
   ObjectSetString(0, "lblRepo", OBJPROP_TOOLTIP, "https://github.com/hamed-nasrollahi/HxTradeHelper");
 }
@@ -331,6 +367,27 @@ void ApplyTabVisibility()
    bool test    = (dialog_tab == TAB_BACKTEST);
    bool journal = (dialog_tab == TAB_JOURNAL);
 
+#ifdef HX_EXPERT
+   if(tmOpen) trade=test=journal=false;
+   btnTM.Pressed(tmOpen);
+   btnTM.ColorBackground(tmOpen ? HX_ACTIVE : HX_FIELD);
+   btnTabTrade.ColorBackground(trade ? HX_ACTIVE : HX_FIELD);
+   btnTabTest.ColorBackground(test ? HX_ACTIVE : HX_FIELD);
+   btnTabJournal.ColorBackground(journal ? HX_ACTIVE : HX_FIELD);
+   btnYesterday.ColorBackground(yesterdayEnable ? HX_BLUE : HX_FIELD);
+   btnDayBefore.ColorBackground(dayBeforeEnable ? HX_BLUE : HX_FIELD);
+   btnLastWeek.ColorBackground(lastWeekEnable ? HX_BLUE : HX_FIELD);
+   btnWeeklyMap.ColorBackground(lastWeekMapEnable ? HX_BLUE : HX_FIELD);
+   btnLevel1.ColorBackground(level1Enable ? HX_BLUE : HX_FIELD);
+   btnLevel2.ColorBackground(level2Enable ? HX_BLUE : HX_FIELD);
+   btnLevel3.ColorBackground(level3Enable ? HX_BLUE : HX_FIELD);
+   btnATR.ColorBackground(atrEnable ? HX_BLUE : HX_FIELD);
+   btnSessions.ColorBackground(verticalSessionEnable ? HX_BLUE : HX_FIELD);
+   btnMA20.ColorBackground(ma20Enable ? HX_BLUE : HX_FIELD);
+   btnMA60.ColorBackground(ma60Enable ? HX_BLUE : HX_FIELD);
+   btnMA200.ColorBackground(ma200Enable ? HX_BLUE : HX_FIELD);
+   TMTabLayout();
+#endif
    btnTabTrade.Pressed(trade);
    btnTabTest.Pressed(test);
    btnTabJournal.Pressed(journal);
@@ -413,6 +470,11 @@ void ShowButton(CButton &btn, const bool visible)
 
 void SelectTab(const int tab)
 {
+#ifdef HX_EXPERT
+   tmOpen=false;
+   TMEndReview();
+   TMRemovePanel();
+#endif
    dialog_tab = tab;
    ApplyTabVisibility();
    if(tab == TAB_BACKTEST && !strategiesLoaded)
@@ -420,25 +482,9 @@ void SelectTab(const int tab)
 }
 
 //+------------------------------------------------------------------+
-//| Indicator deinitialization function                              |
+//| Second-based display updates                                     |
 //+------------------------------------------------------------------+
-void OnDeinit(const int reason)
-{
-   EventKillTimer();
-   //--- destroy dialog
-   AppWindow.Destroy(reason);
-   // Remove all lines when the indicator is removed
-   DeleteLines();
-
-   //RemoveAllTradeElements();
-   delete tradeElements; // Delete the dynamic list
-}
-
-//+------------------------------------------------------------------+
-//| Second-based displays (countdowns, spread) run on a timer instead |
-//| of every tick, and keep updating even when no ticks arrive        |
-//+------------------------------------------------------------------+
-void OnTimer()
+void UpdateDisplays()
 {
    if(showCandleTime)
    {
@@ -549,7 +595,7 @@ void CheckNewsAlerts()
 //| from ForexFactory itself, at most once an hour) and keep         |
 //| orange/red events for the configured currencies                  |
 //+------------------------------------------------------------------+
-void FetchNewsEvents()
+void FetchNewsEvents(int status=0,string body="")
 {
    lastNewsFetch = TimeGMT();
 
@@ -571,12 +617,11 @@ void FetchNewsEvents()
    string sep = (StringFind(NewsFeedUrl, "?") >= 0) ? "&" : "?";
    string url = NewsFeedUrl + sep + "currencies=" + filterCsv;
 
-   int status = HttpGet(url, ApiKey, 10000);
-   string body;
-   StringInit(body, 262144);
-   int len = GetLastResponse(body, 262144);
-   body = StringSubstr(body, 0, len);
-
+   if(status==0)
+   {
+      if(!newsJob) newsJob=HxBegin(url,ApiKey,10000);
+      return;
+   }
    if(status != 200)
    {
       Print("News fetch failed (HTTP ", status, "): ", StringSubstr(body, 0, 200));
@@ -850,6 +895,7 @@ void DrawStats()
 //+------------------------------------------------------------------+
 //| Indicator Calculation Function                                   |
 //+------------------------------------------------------------------+
+#ifndef HX_EXPERT
 int OnCalculate(const int rates_total,
                 const int prev_calculated,
                 const datetime &time[],
@@ -864,45 +910,21 @@ int OnCalculate(const int rates_total,
    if(rates_total <= 0)
       return(0);
 
-   // OnCalculate arrays are plain arrays (index 0 = the oldest bar), flip
-   // them so index 0 is the current bar as the logic below expects
-   ArraySetAsSeries(time, true);
-   ArraySetAsSeries(high, true);
-   ArraySetAsSeries(low, true);
-
-   MqlDateTime tm  ={};
-   if(!TimeToStruct(time[0],tm))
-   Print("TimeToStruct() failed. Error ", GetLastError());
-
-   // Check if the date has changed
-   if (tm.day != lastUpdateDate)
-   {
-     // Ensure old lines are removed before creating new ones
-     DeleteLines();
-     lastHigh = 0;
-     lastLow = DBL_MAX;
-     UpdateLines();
-     lastUpdateDate = tm.day; // Update the last update date
-   }
-
-   if(high[0] > lastHigh)
-   {
-      lastHigh = high[0];
-      GenerateLevelNumbers();
-   }
-   if(low[0] < lastLow)
-   {
-      lastLow = low[0];
-      GenerateLevelNumbers();
-   }
+   // The timer owns rendering. OnCalculate only signals history/range changes.
+   if(prev_calculated==0 && !dataDirty) RefreshLines();
+   CheckDayRange();
    return(rates_total);
 }
 
 //+------------------------------------------------------------------+
 //| ChartEvent function                                              |
 //+------------------------------------------------------------------+
+#endif
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
+#ifdef HX_EXPERT
+   if(TMEvent(id,lparam,dparam,sparam)) return;
+#endif
    datetime current_time = TimeLocal(); // Get the current system time
    if(id == CHARTEVENT_OBJECT_CHANGE || id == CHARTEVENT_OBJECT_DRAG)
    {
@@ -1000,7 +1022,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         long firstVisibleBar, visibleBars;
         ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
         ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-        long middleBar = firstVisibleBar - (visibleBars / 2);
+        int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
 
         datetime time_start = iTime(NULL, 0, middleBar + 5);
         datetime time_end = iTime(NULL, 0, middleBar);
@@ -1014,7 +1036,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         long firstVisibleBar, visibleBars;
         ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
         ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-        long middleBar = firstVisibleBar - (visibleBars / 2);
+        int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
 
         datetime time_start = iTime(NULL, 0, middleBar + 5);
         datetime time_end = iTime(NULL, 0, middleBar);
@@ -1028,7 +1050,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         long firstVisibleBar, visibleBars;
         ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
         ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-        long middleBar = firstVisibleBar - (visibleBars / 2);
+        int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
 
         datetime time_start = iTime(NULL, 0, middleBar + 5);
         datetime time_end = iTime(NULL, 0, middleBar);
@@ -1042,7 +1064,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         long firstVisibleBar, visibleBars;
         ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
         ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-        long middleBar = firstVisibleBar - (visibleBars / 2);
+        int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
 
         datetime time_start = iTime(NULL, 0, middleBar + 5);
         datetime time_end = iTime(NULL, 0, middleBar);
@@ -1097,7 +1119,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1110,7 +1132,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1123,7 +1145,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1136,7 +1158,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1149,7 +1171,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          double price = iHigh(NULL, 0, middleBar);
          double sl = price * 1.001;
          double tp = price * 0.998;
@@ -1164,7 +1186,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          double price = iHigh(NULL, 0, middleBar);
          double sl = price * 0.998;
          double tp = price * 1.002;
@@ -1254,7 +1276,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1267,7 +1289,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
          
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1280,7 +1302,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          long firstVisibleBar, visibleBars;
          ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR, 0, firstVisibleBar);
          ChartGetInteger(0, CHART_VISIBLE_BARS, 0, visibleBars);
-         long middleBar = firstVisibleBar - (visibleBars / 2);
+         int middleBar = (int)(firstVisibleBar - (visibleBars / 2));
 
          datetime time_start = iTime(NULL, 0, middleBar + 5);
          datetime time_end = iTime(NULL, 0, middleBar);
@@ -1301,7 +1323,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
    AppWindow.ChartEvent(id,lparam,dparam,sparam);
    // The checkbox toggles itself inside AppWindow.ChartEvent
-   if(chkBtLines.Checked() != btLinesEnable)
+   if((id==CHARTEVENT_OBJECT_CLICK || id>=CHARTEVENT_CUSTOM) && chkBtLines.Checked() != btLinesEnable)
    {
       btLinesEnable = chkBtLines.Checked();
       RefreshLines();
@@ -1310,8 +1332,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    // button toggles its pressed state, so re-apply the active tab afterwards
    if(id == CHARTEVENT_OBJECT_CLICK && !AppWindow.IsMinimized())
       ApplyTabVisibility();
-   // Force immediate redraw
-   ChartRedraw();
+   if(id==CHARTEVENT_CHART_CHANGE) viewDirty=true;
+   if(id==CHARTEVENT_OBJECT_CLICK || id==CHARTEVENT_OBJECT_ENDEDIT)
+      ChartRedraw();
 }
 
 //+-----------------------------------------------------------------------+
@@ -1356,12 +1379,10 @@ void CleanAppWindows()
 //+-----------------------------------------------------------------------+
 void ReconstructTradeElements()
 {
-   // Loop through all objects on the chart
-   int totalObjects = ObjectsTotal(0);
-   for (int i = 0; i < totalObjects; i++)
+   int totalObjects=ObjectsTotal(0,0,OBJ_RECTANGLE);
+   for(int i=0;i<totalObjects;i++)
    {
-      string objectName = ObjectName(0, i);
-      
+      string objectName=ObjectName(0,i,0,OBJ_RECTANGLE);
       // Check if the object is a MainRectangle for a trade element
       if (StringFind(objectName, "SELL_") == 0 || StringFind(objectName, "BUY_") == 0)
       {
@@ -1533,6 +1554,9 @@ void CaptureScreenshots(const string folder)
    ChartSetInteger(0, CHART_SHIFT, 0, false);
    
    AppWindow.Minimize();
+#ifdef HX_EXPERT
+   TMRemovePanel();
+#endif
    AppWindow.Hide();
    
    Sleep(500); // Allow chart to load
@@ -1577,7 +1601,13 @@ bool SaveChartScreenshot(const string filepath, const ENUM_TIMEFRAMES timeframe,
       // screenshot commands are queued on the chart, wait until the file
       // shows up before the caller closes the chart
       uint start = GetTickCount();
-      while(!FileIsExist(filename) && GetTickCount() - start < 2000) {}
+      while(!FileIsExist(filename) && GetTickCount() - start < 2000)
+      {
+#ifdef HX_EXPERT
+         if(IsStopped()) break;
+         Sleep(10);
+#endif
+      }
       Print("Screenshot saved: ", filename);
       return true;
    }
@@ -1856,8 +1886,13 @@ string UrlEncode(const string s)
 //+------------------------------------------------------------------+
 bool FetchStrategies(const bool alertOnError)
 {
-   int status = HttpGet(DashboardUrl("/api/strategies"), ApiKey, 5000);
-   string body = ReadLastResponse(65536);
+   notifyStrategies=notifyStrategies || alertOnError;
+   if(!strategyJob) strategyJob=HxBegin(DashboardUrl("/api/strategies"),ApiKey,5000);
+   return false;
+}
+
+bool AcceptStrategies(int status,const string &body,bool alertOnError)
+{
    if(status != 200)
    {
       string msg = "Strategies: could not load from dashboard (HTTP " + IntegerToString(status) + "): " + StringSubstr(body, 0, 200);
@@ -1898,10 +1933,7 @@ void LoadStrategyTrades()
    string strategyName = cmbStrategy.Select();
    if(strategyName == "")
    {
-      if(FetchStrategies(true))
-         Alert("Pick a strategy in the list, then press Load.");
-      else if(strategiesLoaded)
-         Alert("No strategies on the dashboard yet.");
+      FetchStrategies(true);
       return;
    }
 
@@ -2481,6 +2513,10 @@ void WaitForChartData(const string symbol, const ENUM_TIMEFRAMES timeframe)
       if(SeriesInfoInteger(symbol, timeframe, SERIES_SYNCHRONIZED))
          break;
       iBars(symbol, timeframe); // trigger history download/build
+#ifdef HX_EXPERT
+      if(IsStopped()) break;
+      Sleep(10);
+#endif
    }
 }
 
@@ -2607,13 +2643,6 @@ void CreateFibo(string label, bool fill, color Fib_color, datetime x1, double y1
    }
 }
 
-void RefreshLines()
-{
-   DeleteLines();
-   UpdateLines();
-   GenerateLevelNumbers();
-}
-
 void DeleteLines()
 {
    string lines[] = {"SpreadText", "TimeLeft","Tokyo_indicator","London_indicator","NewYork_indicator","News_indicator"};
@@ -2621,9 +2650,7 @@ void DeleteLines()
    {
       ObjectDelete(0, lines[i]);
    }
-   ObjectsDeleteAll(0, "StepLine_", 0, OBJ_TREND);
-   ObjectsDeleteAll(0, "LimitLine_", 0, OBJ_TREND);
-   ObjectsDeleteAll(0, "Vertical_", 0, OBJ_VLINE);
+   ObjectsDeleteAll(0,linePrefix,0);
    ObjectsDeleteAll(0, "NewsList_", 0, OBJ_LABEL);
    newsListRows = 0;
 }
@@ -2665,6 +2692,9 @@ void InitCandleTimer()
    {
       ObjectCreate(0, "TimeLeft", OBJ_TEXT, 0, 0, 0);
       ObjectSetInteger(0, "TimeLeft", OBJPROP_COLOR, clrWhite);
+#ifdef HX_EXPERT
+      ObjectSetInteger(0,"TimeLeft",OBJPROP_BACK,true);
+#endif
       ObjectSetInteger(0, "TimeLeft", OBJPROP_FONTSIZE, 10);
    }
    datetime curr_time = TimeCurrent();
@@ -2755,170 +2785,6 @@ void DrawSessionLines(string sessionName, int x, int y, double sessionStartGMT, 
    SetIndicatorText(sessionName + "_indicator", sessionStr, lineColor);
 }
 
-void GenerateLevelNumbers()
-{
-   double todayHigh = iHigh(Symbol(), PERIOD_D1, 0);
-   double todayLow = iLow(Symbol(), PERIOD_D1, 0);
-   
-   if(level1Enable)
-   {
-      GenerateRoundNumbers(todayLow, todayHigh, Level1);
-   }
-   
-   if(level2Enable)
-   {
-      GenerateRoundNumbers(todayLow, todayHigh, Level2);
-   }
-   
-   if(level3Enable)
-   {
-      GenerateRoundNumbers(todayLow, todayHigh, Level3);
-   }
-}
-
-//+------------------------------------------------------------------+
-//| Function to generate numbers with specified step                 |
-//+------------------------------------------------------------------+
-// dayStart/suffix let the backtest lines draw the same levels for past days
-void GenerateRoundNumbers(double start, double end, double step, datetime dayStart = 0, string suffix = "")
-{
-   if(dayStart == 0)
-      dayStart = iTime(Symbol(), PERIOD_D1, 0);
-   double firstRound = start - step - fmod(start, step);
-   double endRound = end + step - fmod(end, step);
-   if (fmod(start, step) == 0) firstRound = start;
-   for (double current = firstRound; current <= endRound; current += step)
-   {
-      
-      string name = "StepLine_" + DoubleToString(current) + suffix;
-      if (ObjectFind(0, name) < 0)
-      {
-         color clr;
-         ENUM_LINE_STYLE style;
-         int width;
-         
-         if(step == Level1)
-         {
-            clr = Color_Level1;
-            style = Style_Level1;
-            width = Width_Level1;
-         }
-         else if(step == Level2)
-         {
-            clr = Color_Level2;
-            style = Style_Level2;
-            width = Width_Level2;
-         }
-         //(step == Level3)
-         else
-         {
-            clr = Color_Level3;
-            style = Style_Level3;
-            width = Width_Level3;
-         }
-         datetime startTime = dayStart;
-         datetime endTime = dayStart + 86400;
-         if(Level_AsZone && Level_ZoneSize > 0)
-         {
-            double upper = current + Level_ZoneSize;
-            double lower = current - Level_ZoneSize;
-            DrawLimitLine(name + "_Up", upper, startTime, upper, endTime, clr, style, width);
-            DrawLimitLine(name + "_Dn", lower, startTime, lower, endTime, clr, style, width);
-         }
-         else
-         {
-            DrawLimitLine(name, current, startTime, current, endTime, clr, style, width);
-         }
-      }
-   }
-}  
-  
-//+------------------------------------------------------------------+
-//| Function to update lines                                         |
-//+------------------------------------------------------------------+
-void UpdateLines()
-{
-   MqlDateTime dt;
-   TimeCurrent(dt);
-   
-   double yesterdayClose= iClose(Symbol(), PERIOD_D1, 1);
-   double yesterdayOpen = iOpen(NULL, PERIOD_D1, 1);
-   double yesterdayHigh = iHigh(NULL, PERIOD_D1, 1);
-   double yesterdayLow = iLow(NULL, PERIOD_D1, 1);
-   double dayBeforeYesterdayClose= iClose(Symbol(), PERIOD_D1, 2);
-   double lastWeekClose= iClose(Symbol(), PERIOD_D1, dt.day_of_week);
-   
-   double lastWeekHigh = iHigh(Symbol(), PERIOD_W1, 1);
-   double lastWeekLow = iLow(Symbol(), PERIOD_W1, 1);
-   double percent25 = lastWeekLow + (lastWeekHigh - lastWeekLow) * 0.25;
-   double percent50 = lastWeekLow + (lastWeekHigh - lastWeekLow) * 0.50;
-   double percent75 = lastWeekLow + (lastWeekHigh - lastWeekLow) * 0.75;
-   
-   datetime yesterdayStartTime = iTime(Symbol(), PERIOD_D1, 0);
-   datetime yesterdayEndTime = iTime(Symbol(), PERIOD_D1, 0) + 86400;
-   
-   datetime dayBeforeYesterdayStartTime = iTime(Symbol(), PERIOD_D1, 1);
-   datetime dayBeforeYesterdayEndTime = iTime(Symbol(), PERIOD_D1, 0) + 86400;
-   
-   datetime weekStartTime = iTime(Symbol(), PERIOD_D1, dt.day_of_week);
-   datetime weekEndTime = iTime(Symbol(), PERIOD_D1, 0) + 86400; // Current day
-   
-   // Drawing lines for specific days
-   if(atrEnable)
-   {
-      double dailyATR = CalculateATR(ATR_Period);
-      DrawLimitLine("ATRTOP", yesterdayClose + dailyATR, yesterdayStartTime, yesterdayClose + dailyATR, yesterdayEndTime, ATR_Color, ATR_Style, 1);
-      DrawLimitLine("ATRLow", yesterdayClose - dailyATR, yesterdayStartTime, yesterdayClose - dailyATR, yesterdayEndTime, ATR_Color, ATR_Style, 1);
-   }
-   if(yesterdayEnable)
-   {
-      // Yesterday's line for today and tomorrow
-      DrawLimitLine("YesterdayClose", yesterdayClose, yesterdayStartTime, yesterdayClose, yesterdayEndTime, Color_Yesterday, Style_Yesterday, Width_Yesterday);
-      DrawLimitLine("YesterdayOpen", yesterdayOpen, yesterdayStartTime, yesterdayOpen, yesterdayEndTime, Color_YesterdayOpen, Style_Yesterday, Width_Yesterday);
-      DrawLimitLine("YesterdayHigh", yesterdayHigh, yesterdayStartTime, yesterdayHigh, yesterdayEndTime, Color_YesterdayHigh, Style_Yesterday, Width_Yesterday);
-      DrawLimitLine("YesterdayLow", yesterdayLow, yesterdayStartTime, yesterdayLow, yesterdayEndTime, Color_YesterdayLow, Style_Yesterday, Width_Yesterday);
-   }
-   
-   if(dayBeforeEnable)
-   {
-      // Day before yesterday's line for yesterday and today 
-      DrawLimitLine("DayBeforeYesterdayClose", dayBeforeYesterdayClose, dayBeforeYesterdayStartTime, dayBeforeYesterdayClose, dayBeforeYesterdayEndTime, Color_DayBefore, Style_DayBefore, Width_DayBefore);
-   }
-   
-   if(lastWeekEnable)
-   {
-      // Last week's Close line for this week
-      DrawLimitLine("LastWeekClose", lastWeekClose, weekStartTime, lastWeekClose, weekEndTime,Color_LastWeek, Style_LastWeek, Width_LastWeek);
-   }
-   
-   if(lastWeekMapEnable)
-   {
-      // Last week's High line for this week
-      DrawLimitLine("LastWeekHigh", lastWeekHigh, weekStartTime, lastWeekHigh, weekEndTime, Color_HighLow, Style_HighLow, Width_HighLow);
-      
-      // Last week's Low line for this week
-      DrawLimitLine("LastWeekLow", lastWeekLow, weekStartTime, lastWeekLow, weekEndTime, Color_HighLow, Style_HighLow, Width_HighLow);
-      
-      // Last week's 25% line for this week
-      DrawLimitLine("25Percent", percent25, weekStartTime, percent25, weekEndTime, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-      
-      // Last week's 50% line for this week
-      DrawLimitLine("50Percent", percent50, weekStartTime, percent50, weekEndTime, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-      
-      // Last week's 75% line for this week
-      DrawLimitLine("75Percent", percent75, weekStartTime, percent75, weekEndTime, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-   }
-   
-   if(verticalSessionEnable)
-      DrawDaySessions(0, "");
-
-   if(btLinesEnable)
-      DrawBacktestLines(btLinesDays);
-}
-
-//+------------------------------------------------------------------+
-//| Vertical session lines for one day (day 0 = today)               |
-//+------------------------------------------------------------------+
 void DrawDaySessions(datetime day, string suffix)
 {
    if(ShowTokyoSession) DrawverticalSessionLines("Vertical_Tokyo" + suffix, 1, 0, 6, 0, Color_TokyoSession, Style_Session, Width_Session, day);
@@ -2939,150 +2805,8 @@ void DrawDaySessions(datetime day, string suffix)
 }
 
 //+------------------------------------------------------------------+
-//| Backtest lines: repeat the enabled lines for each of the         |
-//| previous `days` daily bars. Every day is calculated on its own,  |
-//| from the bars before it, exactly as the live lines were that day |
+//| Session boundaries                                               |
 //+------------------------------------------------------------------+
-void DrawBacktestLines(int days)
-{
-   // every day needs the ATR window and the two bars before it
-   days = MathMin(days, iBars(Symbol(), PERIOD_D1) - ATR_Period - 3);
-   if(days < 1)
-      return;
-
-   for(int d = 1; d <= days; d++)
-   {
-      datetime dayStart = iTime(Symbol(), PERIOD_D1, d);
-      if(dayStart == 0)
-         break;
-      datetime dayEnd = dayStart + 86400;
-      string suffix = "_H" + IntegerToString(d);
-
-      // that day's "yesterday" is the bar before it
-      double prevClose = iClose(Symbol(), PERIOD_D1, d + 1);
-
-      if(atrEnable)
-      {
-         double atr = CalculateATR(ATR_Period, d);
-         DrawLimitLine("ATRTOP" + suffix, prevClose + atr, dayStart, prevClose + atr, dayEnd, ATR_Color, ATR_Style, 1);
-         DrawLimitLine("ATRLow" + suffix, prevClose - atr, dayStart, prevClose - atr, dayEnd, ATR_Color, ATR_Style, 1);
-      }
-      if(yesterdayEnable)
-      {
-         double prevOpen = iOpen(Symbol(), PERIOD_D1, d + 1);
-         double prevHigh = iHigh(Symbol(), PERIOD_D1, d + 1);
-         double prevLow  = iLow(Symbol(), PERIOD_D1, d + 1);
-         DrawLimitLine("YesterdayClose" + suffix, prevClose, dayStart, prevClose, dayEnd, Color_Yesterday, Style_Yesterday, Width_Yesterday);
-         DrawLimitLine("YesterdayOpen" + suffix, prevOpen, dayStart, prevOpen, dayEnd, Color_YesterdayOpen, Style_Yesterday, Width_Yesterday);
-         DrawLimitLine("YesterdayHigh" + suffix, prevHigh, dayStart, prevHigh, dayEnd, Color_YesterdayHigh, Style_Yesterday, Width_Yesterday);
-         DrawLimitLine("YesterdayLow" + suffix, prevLow, dayStart, prevLow, dayEnd, Color_YesterdayLow, Style_Yesterday, Width_Yesterday);
-      }
-      if(dayBeforeEnable)
-      {
-         // same two-day span as the live line: from the previous day to the end of this one
-         double dayBeforeClose = iClose(Symbol(), PERIOD_D1, d + 2);
-         datetime prevStart = iTime(Symbol(), PERIOD_D1, d + 1);
-         DrawLimitLine("DayBeforeYesterdayClose" + suffix, dayBeforeClose, prevStart, dayBeforeClose, dayEnd, Color_DayBefore, Style_DayBefore, Width_DayBefore);
-      }
-      if(level1Enable || level2Enable || level3Enable)
-      {
-         // levels covering that day's own range
-         double dayHigh = iHigh(Symbol(), PERIOD_D1, d);
-         double dayLow  = iLow(Symbol(), PERIOD_D1, d);
-         if(level1Enable) GenerateRoundNumbers(dayLow, dayHigh, Level1, dayStart, suffix);
-         if(level2Enable) GenerateRoundNumbers(dayLow, dayHigh, Level2, dayStart, suffix);
-         if(level3Enable) GenerateRoundNumbers(dayLow, dayHigh, Level3, dayStart, suffix);
-      }
-      if(verticalSessionEnable)
-         DrawDaySessions(dayStart, suffix);
-   }
-
-   // Week lines: each past week gets its own previous week's close / map,
-   // spanning that whole week (the current week is drawn by UpdateLines)
-   if(lastWeekEnable || lastWeekMapEnable)
-   {
-      datetime oldestDay = iTime(Symbol(), PERIOD_D1, days);
-      for(int w = 1; ; w++)
-      {
-         datetime weekStart = iTime(Symbol(), PERIOD_W1, w);
-         if(weekStart == 0 || weekStart + 7 * 86400 <= oldestDay || iTime(Symbol(), PERIOD_W1, w + 1) == 0)
-            break;
-         datetime weekEnd = iTime(Symbol(), PERIOD_W1, w - 1);
-         string suffix = "_HW" + IntegerToString(w);
-
-         if(lastWeekEnable)
-         {
-            double weekClose = iClose(Symbol(), PERIOD_W1, w + 1);
-            DrawLimitLine("LastWeekClose" + suffix, weekClose, weekStart, weekClose, weekEnd, Color_LastWeek, Style_LastWeek, Width_LastWeek);
-         }
-         if(lastWeekMapEnable)
-         {
-            double weekHigh = iHigh(Symbol(), PERIOD_W1, w + 1);
-            double weekLow  = iLow(Symbol(), PERIOD_W1, w + 1);
-            double p25 = weekLow + (weekHigh - weekLow) * 0.25;
-            double p50 = weekLow + (weekHigh - weekLow) * 0.50;
-            double p75 = weekLow + (weekHigh - weekLow) * 0.75;
-            DrawLimitLine("LastWeekHigh" + suffix, weekHigh, weekStart, weekHigh, weekEnd, Color_HighLow, Style_HighLow, Width_HighLow);
-            DrawLimitLine("LastWeekLow" + suffix, weekLow, weekStart, weekLow, weekEnd, Color_HighLow, Style_HighLow, Width_HighLow);
-            DrawLimitLine("25Percent" + suffix, p25, weekStart, p25, weekEnd, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-            DrawLimitLine("50Percent" + suffix, p50, weekStart, p50, weekEnd, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-            DrawLimitLine("75Percent" + suffix, p75, weekStart, p75, weekEnd, Color_MidLevels, Style_MidLevels, Width_MidLevels);
-         }
-      }
-   }
-}
-
- 
-//+------------------------------------------------------------------+
-//| Custom ATR calculation function                                  |
-//+------------------------------------------------------------------+
-double CalculateATR(int period, int shift = 0)
-{
-   double sumTR = 0.0;
-
-   // Calculate TR for each bar in the period
-   for (int i = shift; i < shift + period; i++)
-   {
-      sumTR += CalculateTrueRange(i);
-   }
-
-   return sumTR / period;  // Return ATR as the average of TR
-}
-
-//+------------------------------------------------------------------+
-//| Calculate True Range for a specific bar                          |
-//+------------------------------------------------------------------+
-double CalculateTrueRange(int i)
-{
-   double high = iHigh(_Symbol, PERIOD_D1, i);
-   double low = iLow(_Symbol, PERIOD_D1, i);
-   double closePrev = iClose(_Symbol, PERIOD_D1, i + 1);
-
-   double tr1 = high - low;                  // High - Low
-   double tr2 = fabs(high - closePrev);     // |High - Close_prev|
-   double tr3 = fabs(low - closePrev);      // |Low - Close_prev|
-
-   return MathMax(tr1, MathMax(tr2, tr3));  // Return max of the three
-}
-
-//+------------------------------------------------------------------+
-//| Draw Limit Trend Line function                                   |
-//+------------------------------------------------------------------+
-void DrawLimitLine(string lineName, double startPrice, datetime startTime, double endPrice, datetime endTime, color clr, ENUM_LINE_STYLE style, int width)
-{
-   string name = "LimitLine_" + lineName;
-   if (ObjectFind(0, name) != 0)
-     {
-      ObjectCreate(0, name, OBJ_TREND, 0, startTime, startPrice, endTime, endPrice);
-     }
-   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
-   ObjectSetInteger(0, name, OBJPROP_STYLE, style);
-   ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
-   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
-   ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
-   ObjectSetInteger(0, name, OBJPROP_BACK, true);
-}
-
 void DrawverticalSessionLines(string sessionName, int sessionStartGMT_Hour, int sessionStartGMT_Min, int sessionEndGMT_Hour, int sessionEndGMT_Min, color clr, ENUM_LINE_STYLE style, int width, datetime day = 0)
 {
 
@@ -3128,18 +2852,6 @@ void DrawverticalSessionLine(string name, int gmtHour, int gmtMin, color clr, EN
 //+------------------------------------------------------------------+
 //| Draw Vertical Line function                                      |
 //+------------------------------------------------------------------+
-void DrawVerticalLine(string name, datetime time, color clr, ENUM_LINE_STYLE style, int width)
-{
-   if (ObjectFind(0, name) != 0)
-   {
-      ObjectCreate(0, name, OBJ_VLINE, 0, time, 0);
-      ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
-      ObjectSetInteger(0, name, OBJPROP_STYLE, style);
-      ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
-      ObjectSetInteger(0, name, OBJPROP_BACK, 1);
-   }
-}
-
 double NormalizeLevel(int level, double high, double low)
 {
    double diff = high - low;

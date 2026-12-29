@@ -105,6 +105,10 @@ public:
       ObjectCreate(chartId, closeButton, OBJ_TEXT, 0, currentTime + 1 * 60 * 60, highPrice);
       ObjectSetString(chartId, closeButton, OBJPROP_TEXT, "X");
       ObjectSetInteger(chartId, closeButton, OBJPROP_COLOR, clrWhite);
+#ifdef HX_EXPERT
+      ObjectSetInteger(chartId, closeButton, OBJPROP_BGCOLOR, HX_FIELD);
+      ObjectSetInteger(chartId, closeButton, OBJPROP_BORDER_COLOR, HX_EDGE);
+#endif
       ObjectSetInteger(chartId, closeButton, OBJPROP_FONTSIZE, 14);
       ObjectSetInteger(chartId, closeButton, OBJPROP_SELECTABLE, true);
       ObjectSetInteger(chartId, closeButton, OBJPROP_ZORDER, 2);

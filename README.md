@@ -21,6 +21,123 @@ The panel is a narrow, two-column layout (tool buttons are at most two per
 row); the TR/TE/JR tab selectors are colored separately from the rest so
 they stand out as navigation rather than tools.
 
+## Expert Advisor edition
+
+**HxTradeHelperEA** shares the indicator's TR, TE and JR controls. The dark
+**TM** tab can submit real orders. The TE buttons still place manual test
+markers. Attach only one edition per chart. Choose a separate chart if
+another EA is running.
+
+Switching periods on the same chart keeps the active tab, drawings, enabled
+lines, moving averages, trade markers and BT Lines settings. The EA keeps
+this state in memory during period changes. Removing it or restarting MT5
+starts a new panel session.
+
+The indicator passes its line settings and drawing cache to the next
+timeframe through a temporary chart-specific file in
+`MQL5\Files\HxTradeHelper`. The indicator reads and removes that file
+on reload. This preserves the view during a timeframe change only.
+
+BT Lines uses the same 1–2,000 day setting. Both editions cache daily and weekly
+bars, draw historical daily lines near the visible dates and update them
+in batches as you scroll. Only nearby dates appear in the object list.
+L1, L2, L3 and their zone settings apply to historical days. Give the
+chart a moment to finish drawing after large jumps. The strategy list
+and news load in the background. Explicit Load and export operations
+still wait for their responses.
+
+### Trade management
+
+Use **Position** in TM to cycle through the four chart corners, or drag
+the Hx Helper title bar for a custom location. The EA saves offsets from
+the nearest chart edges under `MQL5\Files\HxTradeHelper` for each symbol
+and magic number. Switching tabs and resizing the chart retain that anchor.
+
+The ticket row cycles through filled positions matching the chart symbol
+and EA magic number. Check the ticket, side and size before choosing
+**Close 50%** or **Free trade**. Confirm the selected action in TM within
+15 seconds. Neither action opens a new position or requires an entry
+checklist. If the position changes before confirmation, review it again.
+
+- **Close 50%** rounds the close amount down to a valid lot step and shows
+  the amount before confirmation. It refuses to close if either part would
+  be smaller than the broker minimum.
+- **Free trade** moves the SL to entry immediately if the price and broker
+  constraints allow it. It keeps TP and leaves a better stop alone. Fees
+  and slippage can still cause a net loss.
+
+Select **TM** to expand the same panel. Set Buy or Sell, then cycle
+Market, Pending or Stop Limit. Pending chooses limit or stop from entry
+relative to the market. Stop Limit has a separate trigger and limit price.
+Set the SL and TP by typing, dragging the lines, or using the keys below.
+Moving the SL above entry selects Sell and below entry selects Buy. The
+target follows the new direction. This works with the S key, a dragged
+stop or a typed SL price. A quote crossing the stop does not switch sides.
+The read-only fields show lots and estimated loss at the stop in account
+currency. The Lots number turns red when free margin is insufficient and
+returns to teal when the warning clears. If MT5 cannot check the full
+request yet, the preview estimates margin for the proposed order alone.
+Volume rounds down to the broker's step. The estimate excludes
+fees and gaps. Actual losses can exceed the estimate.
+
+For market orders, set **Slip (pts)** in TM. The initial value comes from
+`MaxDeviationPoints` (10 by default). Zero requires an exact quote match.
+The panel saves this setting per account and magic number. With a point
+size of 0.01, 10 points allow a price movement of 0.10 in either direction.
+Sizing reserves room for the adverse end of this range, so a larger
+tolerance may reduce lots. The EA keeps the reviewed size and checks the
+latest quote against the original review price, then passes any unused
+deviation to the broker. Risk checks still apply. The limit controls
+submission and cannot guarantee the final fill price.
+
+| Key | Action |
+|---|---|
+| Backtick | Minimize or restore |
+| Tab / O | Switch side / cycle order type |
+| E / S / P | Place entry / SL / TP at the pointer |
+| Shift+S / Shift+P | Switch SL / TP between price and points |
+| H | Show or hide planning lines |
+| Shift+T | Review an order in TM |
+| Enter | Confirm an active Shift+T review |
+
+Type an item and press **+ Add**. Use **–** twice to remove it. Every item
+must be checked, and an empty checklist blocks orders. Changing the setup
+clears checks. After **Shift+T**, release Shift and press **Enter** within
+30 seconds to send. A mouse-only review uses **Confirm and send**. The EA repeats the checks before submission. The checklist and
+risk limits are saved in `MQL5\Files\HxTradeHelper\TM_<account>_<magic>.txt`.
+Approvals are never saved. Set `TradeMagicNumber` in EA inputs (default 53).
+
+- Defaults are 1% of balance per trade, 3% daily loss, three open positions
+  and 3% combined open risk. Panel values override initial defaults.
+- Daily loss uses all symbols and magic numbers, netting closed trades
+  since broker midnight including deal-linked costs. Its reference balance
+  is current balance less that net P&L. Floating P&L is excluded.
+- Open risk is each filled position's potential loss from entry to its
+  current stop, floored at zero, plus the proposed order. A missing stop
+  blocks submission. Pending orders don't reserve capacity. They can fill
+  later even if the limits have since been reached. The checks apply only
+  to submissions by this EA and do not close positions.
+- **Move SL to entry** defaults off. Enable before submission and enter a
+  whole TPx multiple. At 2R, for example, the exit-side quote must move
+  twice the initial stop distance in your favor. Place TP beyond that
+  trigger. The EA keeps TP and never loosens a better stop. Management
+  requires the EA running on the symbol, matching magic, the original
+  break-even order comment and opening stop data, and trading permission.
+  Moving to entry does not cover fees or slippage.
+
+### Build the EA from source
+
+1. Keep this repository in `MQL5\Indicators\Hx\HxTradeHelper` and install
+   the uploader DLL as described below.
+2. From the repository root, run
+   `dotnet publish dotnet/HxHelperAsync -c Release -r win-x64`.
+   Copy `dotnet\HxHelperAsync\bin\Release\net8.0\win-x64\publish\HxHelperAsync.dll`
+   to `MQL5\Libraries`.
+3. Copy `EA\HxTradeHelperEA.mq5` to `MQL5\Experts\Hx` and compile that copy
+   in MetaEditor. Refresh Expert Advisors in Navigator and attach
+   **HxTradeHelperEA** with DLL imports allowed. Algo Trading can stay off
+   for chart analysis. Sending orders and managing stops require permission.
+
 ## Screenshots
 
 ![Trade tab with reference levels and fib tools](assets/screenshots/trade-tab.svg)
@@ -143,12 +260,12 @@ TradesHistory\
 
 ### 1. Indicator
 
-Copy `hx_trade_helper.mq5`, `DialogHx.mqh` and `TradeElement.mqh` into the
-terminal's `MQL5\Indicators` folder (keep them together) and compile in
-MetaEditor. Note: the `#import "HxTradeUploader.dll"` requires the DLL from
-step 2 to be present in `MQL5\Libraries` before compiling.
+Keep the repository in `MQL5\Indicators\Hx\HxTradeHelper`. The indicator
+uses `DialogHx.mqh`, `TradeElement.mqh`, `IndicatorRuntime.mqh`, plus
+`EA\Renderer.mqh` and `EA\Async.mqh`. Keep those relative paths intact.
+Install both libraries below and compile `hx_trade_helper.mq5` in MetaEditor.
 
-### 2. Uploader DLL
+### 2. Uploader and background request DLLs
 
 Requires the .NET 8 SDK and the Visual Studio 2022 C++ workload (Native
 AOT uses the MSVC linker):
@@ -156,12 +273,15 @@ AOT uses the MSVC linker):
 ```
 cd dotnet/HxTradeUploader
 dotnet publish -c Release -r win-x64
+cd ../HxHelperAsync
+dotnet publish -c Release -r win-x64
 ```
 
-Copy `bin\Release\net8.0\win-x64\publish\HxTradeUploader.dll` into
+Copy `HxTradeUploader.dll` and `HxHelperAsync.dll` from each project's
+`bin\Release\net8.0\win-x64\publish` directory into
 `MQL5\Libraries`, then enable *Tools → Options → Expert Advisors → Allow
 DLL imports* (and the same option on the indicator's Common tab when
-attaching it). The DLL is self-contained — no .NET runtime needed on the
+attaching it). Both DLLs are self-contained and require no .NET runtime on the
 trading machine.
 
 ### 3. Database and dashboard (optional, for the MariaDB journal)

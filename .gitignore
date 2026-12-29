@@ -3,3 +3,6 @@
 __pycache__/
 obj/
 **/obj/
+dotnet/HxHelperAsync/bin/
+/HxTradeHelperEA-win64.zip
+/HxTradeHelper-indicator-win64.zip
